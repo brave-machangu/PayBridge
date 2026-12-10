@@ -1,0 +1,50 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### VS Code ###
+.vscode/
+
+
+### Private learning materials ###
+/docs/
+/PayBridge_Project_Documentation_Starter_Pack/
+
+### Markdown files: only root README is public ###
+*.md
+!/README.md
+
+### PDF learning documents ###
+*.pdf
+
+### Environment variables and secrets ###
+.env
+.env.*
+!.env.example
