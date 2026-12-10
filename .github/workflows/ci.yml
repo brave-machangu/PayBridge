@@ -50,10 +50,6 @@ jobs:
       - name: Start PostgreSQL and wait until it is healthy
         run: docker compose up --detach --wait --wait-timeout 120 db
 
-      # Git stores mvnw without the executable bit, which Linux needs to run ./mvnw.
-      - name: Make the Maven Wrapper executable
-        run: chmod +x mvnw
-
       - name: Run the full test suite
         env:
           # The tests run on the runner, so they reach PostgreSQL through the published host port.
