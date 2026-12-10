@@ -1,0 +1,12 @@
+# Docker build context: deny everything, then allow only what the Dockerfile needs.
+# This keeps .git, target/, .env files, docs/, database/, IDE settings, Markdown and PDF files
+# out of the build, and any new file stays out unless it is added below.
+*
+!mvnw
+!.mvn
+!pom.xml
+!src
+
+# Never send environment files, even if one is created inside an allowed folder.
+**/.env
+**/.env.*

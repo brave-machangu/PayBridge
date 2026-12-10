@@ -1,0 +1,52 @@
+# PayBridge: PostgreSQL 16 and the Spring Boot API.
+# Values come from .env (copy .env.example) or from the shell environment, which takes precedence.
+name: paybridge
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: paybridge
+      POSTGRES_USER: ${DB_USERNAME:-paybridge}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set. Copy .env.example to .env and choose a password.}
+    ports:
+      # Published on 127.0.0.1 only, so the database is not reachable from other machines.
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # The postgres image runs these scripts in name order, and only when the data volume is empty.
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./database/sample_data.sql:/docker-entrypoint-initdb.d/02-sample_data.sql:ro
+    healthcheck:
+      # Checks over TCP (-h 127.0.0.1). While the init scripts run, PostgreSQL accepts only local
+      # socket connections, so a socket check could report healthy before initialization finishes.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  app:
+    build: .
+    image: paybridge:local
+    environment:
+      # "db" is the database service name; Compose's network resolves it to the container.
+      # 5432 is the container port, not POSTGRES_PORT, which is only published on the host.
+      DB_URL: jdbc:postgresql://db:5432/paybridge
+      DB_USERNAME: ${DB_USERNAME:-paybridge}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set. Copy .env.example to .env and choose a password.}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8081}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # /health returns 200 only when the application can query the database.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+
+volumes:
+  pgdata:
