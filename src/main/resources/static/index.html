@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>PayBridge · USD Transfer Management</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1f3a'/%3E%3Cpath d='M6 21c4-8 16-8 20 0' fill='none' stroke='%2360a5fa' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/styles.css">
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#1d4ed8"/>
+          <path d="M6 21c4-8 16-8 20 0" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+        <div>
+          <p class="brand-name">PayBridge</p>
+          <p class="brand-subtitle">USD Transfer Management</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <p id="api-status" class="api-status" data-state="checking" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="api-status-text">Checking API…</span>
+        </p>
+        <button id="refresh-all" type="button" class="button button-light">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Filled in by js/app.js only while the health check fails. -->
+  <p id="offline-banner" class="offline-banner" role="alert" hidden></p>
+
+  <main class="container layout">
+    <h1 class="visually-hidden">PayBridge transfer dashboard</h1>
+
+    <section class="card" aria-labelledby="create-title">
+      <h2 id="create-title">Create transfer</h2>
+      <form id="create-form" novalidate>
+        <div class="field">
+          <label for="customer-id">Customer ID</label>
+          <input id="customer-id" name="customerId" type="text" inputmode="numeric" autocomplete="off"
+                 required aria-describedby="customer-id-error">
+          <p id="customer-id-error" class="field-error" hidden></p>
+        </div>
+
+        <div class="field">
+          <label for="recipient-id">Recipient ID</label>
+          <input id="recipient-id" name="recipientId" type="text" inputmode="numeric" autocomplete="off"
+                 required aria-describedby="recipient-id-error">
+          <p id="recipient-id-error" class="field-error" hidden></p>
+        </div>
+
+        <div class="field">
+          <label for="amount">Transfer amount (USD)</label>
+          <div class="input-prefix">
+            <span aria-hidden="true">$</span>
+            <input id="amount" name="amount" type="text" inputmode="decimal" autocomplete="off" placeholder="100.00"
+                   required aria-describedby="amount-hint amount-error">
+          </div>
+          <p id="amount-hint" class="field-hint">USD 10.00 to 1,000.00, up to two decimal places.</p>
+          <p id="amount-error" class="field-error" hidden></p>
+        </div>
+
+        <div class="estimate" aria-live="polite">
+          <p class="estimate-title">Estimate</p>
+          <dl>
+            <div><dt>Fee</dt><dd id="estimate-fee">—</dd></div>
+            <div><dt>Total</dt><dd id="estimate-total">—</dd></div>
+          </dl>
+          <p class="field-hint">3% of the amount, minimum USD 2.00. PayBridge calculates the final fee.</p>
+        </div>
+
+        <p id="create-error" class="form-error" role="alert" hidden></p>
+        <button id="create-button" type="submit" class="button button-primary">Create transfer</button>
+      </form>
+
+      <!-- Built by js/app.js only from a valid POST /transfers response. -->
+      <div id="create-result" class="result" hidden></div>
+    </section>
+
+    <section class="card card-wide" aria-labelledby="history-title">
+      <h2 id="history-title">Recent transfers</h2>
+      <form id="history-form" class="filters" novalidate>
+        <div class="field">
+          <label for="history-customer">Customer ID</label>
+          <input id="history-customer" name="customer" type="text" inputmode="numeric" autocomplete="off" value="1"
+                 required aria-describedby="history-customer-error">
+        </div>
+        <div class="field">
+          <label for="history-status">Status</label>
+          <select id="history-status" name="status">
+            <option value="">All statuses</option>
+            <option value="PENDING">Pending</option>
+            <option value="PAID">Paid</option>
+            <option value="FAILED">Failed</option>
+            <option value="CANCELLED">Cancelled</option>
+          </select>
+        </div>
+        <button id="history-button" type="submit" class="button button-secondary">Show transfers</button>
+      </form>
+      <p id="history-customer-error" class="field-error" hidden></p>
+
+      <div class="table-wrap">
+        <table id="history-table">
+          <caption id="history-caption" class="visually-hidden">Transfers</caption>
+          <thead>
+            <tr>
+              <th scope="col">Transfer ID</th>
+              <th scope="col">Customer ID</th>
+              <th scope="col">Recipient ID</th>
+              <th scope="col" class="numeric">Amount</th>
+              <th scope="col" class="numeric">Fee</th>
+              <th scope="col" class="numeric">Total</th>
+              <th scope="col">Status</th>
+              <th scope="col">Date</th>
+              <th scope="col">Action</th>
+            </tr>
+          </thead>
+          <tbody id="history-body"></tbody>
+        </table>
+      </div>
+      <p id="history-message" class="table-message" role="status"></p>
+    </section>
+  </main>
+
+  <footer class="container site-footer">
+    PayBridge records and manages transfers; it does not move or settle money.
+  </footer>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>
