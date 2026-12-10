@@ -10,11 +10,11 @@ In the assessment scenario, customers send USD to recipients they have saved. Ea
 | --- | --- | --- |
 | 01 – Database | PostgreSQL schema, sample data and reporting queries | **Complete** |
 | 02 – Fee calculation | `BigDecimal` fee calculator with unit tests | **Complete** |
-| 03 – REST API | `/health` and `/transfers` endpoints, endpoint tests | Not yet implemented |
-| 04 – Run it anywhere | Dockerfile, Docker Compose, environment-based configuration, GitHub Actions CI | Not yet implemented |
+| 03 – REST API | Five endpoints on PostgreSQL through Spring JDBC, with automated tests | **Complete** |
+| 04 – Run it anywhere | Dockerfile, Docker Compose, `.env.example`, GitHub Actions CI | Not yet implemented |
 | 05 – Presentation | Live demonstration and walkthrough | Not yet delivered |
 
-The Spring Boot application currently contains the transfer fee calculator and a preliminary `GET /api/welcome` endpoint from an initial Spring Boot exercise, which is not an assessment deliverable. The application does not yet connect to PostgreSQL: no database driver or datasource is configured.
+The application also contains a preliminary `GET /api/welcome` endpoint from an initial Spring Boot exercise, which is not an assessment deliverable.
 
 ## Engineering Focus
 
@@ -28,16 +28,17 @@ Planned emphasis for Task 04:
 - Running the automated tests on every push with GitHub Actions.
 - Keeping development and execution environments reproducible.
 
-Current state: Docker is used only to run a local PostgreSQL container. The Dockerfile, Docker Compose setup, environment-based configuration and CI workflow have not been implemented yet.
+Current state: the application already reads its database settings from environment variables (see [Configuration](#3-configure-and-run-the-application)). Docker is used only to run a local PostgreSQL container. The Dockerfile, Docker Compose setup, `.env.example` and CI workflow have not been implemented yet.
 
 ## Technology Stack
 
 | Component | Version | Notes |
 | --- | --- | --- |
 | Java | 21 | Set by `java.version` in `pom.xml` |
-| Spring Boot | 4.2.0 | `spring-boot-starter-webmvc` |
+| Spring Boot | 4.2.0 | `spring-boot-starter-webmvc`, `spring-boot-starter-jdbc` (`JdbcTemplate`, HikariCP connection pool) |
 | Maven | 3.10.2 | Provided by the Maven Wrapper; no separate installation needed |
 | PostgreSQL | 16 | Official `postgres:16-alpine` Docker image |
+| PostgreSQL JDBC driver | 42.7.14 | Managed by Spring Boot |
 | JUnit Jupiter | 6.1.3 | Managed by Spring Boot through `spring-boot-starter-webmvc-test` |
 | Docker | — | Currently used only to run PostgreSQL locally |
 
@@ -53,13 +54,18 @@ paybridge/
 │   ├── main/
 │   │   ├── java/com/paybridge/paybridge/
 │   │   │   ├── PaybridgeApplication.java
-│   │   │   ├── controller/WelcomeController.java
-│   │   │   ├── dto/WelcomeResponse.java
-│   │   │   └── service/TransferFeeCalculator.java
+│   │   │   ├── controller/     # TransferController, HealthController, WelcomeController
+│   │   │   ├── service/        # TransferService, TransferFeeCalculator
+│   │   │   ├── repository/     # CustomerRepository, TransferRepository (SQL)
+│   │   │   ├── model/          # Transfer, TransferStatus
+│   │   │   ├── dto/            # CreateTransferRequest, HealthResponse, WelcomeResponse
+│   │   │   └── exception/      # Domain exceptions, GlobalExceptionHandler
 │   │   └── resources/application.properties
 │   └── test/java/com/paybridge/paybridge/
 │       ├── PaybridgeApplicationTests.java
-│       └── service/TransferFeeCalculatorTest.java
+│       ├── TransferApiIntegrationTest.java
+│       ├── controller/         # TransferControllerTest, HealthControllerTest
+│       └── service/            # TransferFeeCalculatorTest
 ├── .mvn/wrapper/
 ├── mvnw / mvnw.cmd
 ├── pom.xml
@@ -142,7 +148,7 @@ fee = max(2.00, amount × 0.03)
 - The 3% rate and the USD 2.00 minimum fee are constants created from decimal strings, so they are exact.
 - The result is always rounded to two decimal places with `RoundingMode.HALF_UP`.
 - A `null` amount is rejected with a `NullPointerException` ("amount must not be null").
-- The calculator does not validate the USD 10.00–1,000.00 range. That check belongs to transfer creation in Task 03.
+- The calculator does not validate the USD 10.00–1,000.00 range. `TransferService` checks the range before calling it.
 
 | Amount | Fee |
 | --- | --- |
@@ -151,6 +157,82 @@ fee = max(2.00, amount × 0.03)
 | 66.67 | 2.00 |
 | 100.00 | 3.00 |
 | 1000.00 | 30.00 |
+
+## REST API
+
+The API follows a controller → service → repository structure:
+
+- **Controllers** map HTTP requests to service calls.
+- **`TransferService`** applies the business rules and transaction boundaries, and calls the injected `TransferFeeCalculator`.
+- **Repositories** run parameterized SQL through `JdbcTemplate` against the schema in `database/schema.sql`.
+- **`GlobalExceptionHandler`** turns every error into a consistent JSON response.
+
+### Endpoints
+
+| Method | Path | Success | Errors |
+| --- | --- | --- | --- |
+| `GET` | `/health` | `200` `{"status":"ok"}` | `503` database unavailable |
+| `POST` | `/transfers` | `201` with the saved transfer and a `Location` header | `400` invalid input, unknown customer or recipient not owned by the customer |
+| `GET` | `/transfers/{id}` | `200` | `404` |
+| `PATCH` | `/transfers/{id}/cancel` | `200` with status `CANCELLED` | `404` missing, `409` not `PENDING` |
+| `GET` | `/customers/{id}/transfers` | `200`, newest first; optional `?status=` | `400` invalid status, `404` unknown customer |
+
+### Create a Transfer
+
+```http
+POST /transfers
+Content-Type: application/json
+
+{"customerId": 1, "recipientId": 2, "amount": 100.00}
+```
+
+```http
+HTTP/1.1 201 Created
+Location: /transfers/11
+Content-Type: application/json
+
+{"id":11,"customerId":1,"recipientId":2,"amount":100.00,"fee":3.00,"total":103.00,"status":"PENDING","createdAt":"2026-12-10T10:43:04.345345Z"}
+```
+
+`POST /transfers` validates the request in this order:
+
+1. `customerId`, `recipientId` and `amount` are present.
+2. The amount is between 10.00 and 1,000.00 USD inclusive, with no more than two decimal places.
+3. The customer exists.
+4. The recipient belongs to that customer.
+
+It then calculates the fee with `TransferFeeCalculator`, sets `total = amount + fee` using `BigDecimal`, and saves the transfer as `PENDING` in one transaction. The response is the row PostgreSQL returned (`INSERT ... RETURNING`), including the generated `id` and `createdAt`.
+
+### Cancel and List Transfers
+
+`PATCH /transfers/{id}/cancel` runs one conditional statement: `UPDATE transfers SET status = 'CANCELLED' WHERE id = ? AND status = 'PENDING'`. If two cancellation requests arrive at the same time, PostgreSQL's row lock lets only one of them update the row; the other receives `409 Conflict`.
+
+`GET /customers/{id}/transfers` orders by `created_at DESC, id DESC`. `?status=` accepts `PENDING`, `PAID`, `FAILED` or `CANCELLED`.
+
+### Error Responses
+
+Errors use the RFC 9457 Problem Details format (`Content-Type: application/problem+json`):
+
+```json
+{"detail":"amount must be between 10.00 and 1000.00 USD","status":400,"title":"Bad Request"}
+```
+
+| Situation | Status | `detail` |
+| --- | --- | --- |
+| Missing field | `400` | `amount is required` |
+| Amount out of range | `400` | `amount must be between 10.00 and 1000.00 USD` |
+| More than two decimal places | `400` | `amount must not have more than 2 decimal places` |
+| Unknown customer (create) | `400` | `Customer 99 does not exist` |
+| Recipient of another customer | `400` | `Recipient 3 does not belong to customer 1` |
+| Malformed JSON | `400` | `Failed to read request` |
+| Invalid status filter | `400` | `status must be one of [PENDING, PAID, FAILED, CANCELLED]` |
+| Unknown transfer | `404` | `Transfer 99 was not found` |
+| Unknown customer (list) | `404` | `Customer 99 was not found` |
+| Cancelling a non-`PENDING` transfer | `409` | `Transfer 3 cannot be cancelled because its status is PAID; only PENDING transfers can be cancelled` |
+| Database unreachable | `503` | `Database is unavailable` |
+| Unexpected error | `500` | `An unexpected error occurred` |
+
+Unexpected errors are logged on the server. Stack traces, SQL and connection details are never returned to the client.
 
 ## Getting Started
 
@@ -194,27 +276,38 @@ The scripts expect an empty database: `schema.sql` does not drop existing tables
 docker rm -f -v paybridge-postgres
 ```
 
-### 3. Run the Application
+### 3. Configure and Run the Application
+
+The database connection is read from environment variables:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DB_URL` | `jdbc:postgresql://localhost:5432/paybridge` | JDBC URL of the PostgreSQL database |
+| `DB_USERNAME` | `paybridge` | Database user |
+| `DB_PASSWORD` | *(none)* | Database password; must be set |
 
 ```powershell
-# Windows
+# Windows (PowerShell)
+$env:DB_PASSWORD = "YOUR_LOCAL_PASSWORD"
 .\mvnw.cmd spring-boot:run
 ```
 
 ```bash
 # macOS / Linux
-./mvnw spring-boot:run
+DB_PASSWORD=YOUR_LOCAL_PASSWORD ./mvnw spring-boot:run
 ```
 
-The application starts on port 8080. It does not use the database yet, so PostgreSQL does not need to be running for this step.
+The application starts on port 8080. It starts even if the database is down; `/health` then returns `503` within about five seconds.
 
 ```bash
-curl http://localhost:8080/api/welcome
+curl http://localhost:8080/health
+curl -i -X POST http://localhost:8080/transfers -H "Content-Type: application/json" -d '{"customerId":1,"recipientId":2,"amount":100.00}'
+curl http://localhost:8080/transfers/11
+curl -X PATCH http://localhost:8080/transfers/11/cancel
+curl "http://localhost:8080/customers/1/transfers?status=PENDING"
 ```
 
-```json
-{"application":"PayBridge","version":"1.0.0","message":"Welcome to PayBridge","currency":"USD"}
-```
+In PowerShell, use `curl.exe` instead of `curl`. Replace `11` with the `id` returned when you create the transfer.
 
 ### 4. Run the Tests
 
@@ -228,12 +321,27 @@ curl http://localhost:8080/api/welcome
 ./mvnw test
 ```
 
-The tests need no database or external services. The suite currently contains:
+| Test class | Database needed | Coverage |
+| --- | --- | --- |
+| `TransferFeeCalculatorTest` | No | The five assessment fee cases, `HALF_UP` rounding, null input |
+| `TransferControllerTest` | No; repositories are mocked | Every endpoint and validation rule through HTTP, using the real `TransferService` and `TransferFeeCalculator` |
+| `HealthControllerTest` | No; `JdbcTemplate` is mocked | `200` when the database responds, `503` without internal details when it does not |
+| `TransferApiIntegrationTest` | Yes | The real SQL against PostgreSQL: create and retrieve, recipient ownership, cancel once then `409`, newest-first ordering and status filter, health |
+| `PaybridgeApplicationTests` | No | The application context starts |
 
-- `PaybridgeApplicationTests`: checks that the Spring application context starts.
-- `TransferFeeCalculatorTest`: the five assessment fee cases (value and two-decimal scale), a `HALF_UP` rounding case and null-input rejection.
+`TransferApiIntegrationTest` runs only when `DB_URL` is set, and it needs a database with `schema.sql` applied. Each test creates its own data and is rolled back afterwards, so existing rows are not changed. Without `DB_URL`, Maven reports these tests as skipped.
 
-Endpoint tests for the API are planned for Task 03.
+```powershell
+# Windows (PowerShell): run every test, including the integration tests
+$env:DB_URL = "jdbc:postgresql://localhost:5432/paybridge"
+$env:DB_PASSWORD = "YOUR_LOCAL_PASSWORD"
+.\mvnw.cmd test
+```
+
+```bash
+# macOS / Linux
+DB_URL=jdbc:postgresql://localhost:5432/paybridge DB_PASSWORD=YOUR_LOCAL_PASSWORD ./mvnw test
+```
 
 ## Assumptions
 
@@ -242,6 +350,11 @@ These apply where the assessment brief does not specify the behaviour:
 - **Currency:** all monetary values are USD, so no currency column is stored.
 - **Amount limits:** the limits are inclusive, so USD 10.00 and USD 1,000.00 are both valid.
 - **Fee rounding:** the brief requires two decimal places but does not name a rounding mode. Fees are rounded `HALF_UP`, so 75.50 × 0.03 = 2.265 becomes 2.27.
+- **Amount precision:** amounts with more than two decimal places are rejected with `400` rather than rounded, because `NUMERIC(12,2)` would otherwise round them silently. Whole numbers are accepted and stored with two decimal places (`250` becomes `250.00`).
+- **Health check:** `/health` returns `503 Service Unavailable` when the database cannot be reached. Other endpoints return the same `503` in that situation.
+- **Unknown customer when listing:** `GET /customers/{id}/transfers` returns `404` for a customer that does not exist, and `200` with an empty list for an existing customer with no transfers.
+- **Status filter:** `?status=` is case-sensitive and must exactly match one of the four stored statuses.
+- **Cancellation:** only `PENDING` transfers can be cancelled. Cancelling an already-cancelled transfer returns `409`, not `200`.
 - **Query B statuses:** Query B includes transfers of every status, because the brief does not specify a status filter.
 - **Query B rows:** Query B lists only customers with at least one transfer in the current month. Customers with no transfers this month are omitted rather than shown with zero totals.
 - **Query C:** any transfer, whatever its status, counts as having sent a transfer. A customer whose only transfers failed or were cancelled is therefore not listed.
@@ -252,5 +365,8 @@ These apply where the assessment brief does not specify the behaviour:
 ## Configuration and Security
 
 - No passwords, keys or other credentials are committed. The commands above use the placeholder `YOUR_LOCAL_PASSWORD`.
-- `.gitignore` excludes `.env` and `.env.*` files, except `.env.example`, in preparation for environment-based configuration in Task 04.
+- Database credentials come only from environment variables. `DB_PASSWORD` has no default in `application.properties`.
+- Error responses never include stack traces, SQL or connection details; those are logged on the server only.
+- All SQL uses `?` parameters, so request values are never concatenated into SQL.
+- `.gitignore` excludes `.env` and `.env.*` files, except `.env.example`, in preparation for Task 04.
 - The repository contains no real customer data.
