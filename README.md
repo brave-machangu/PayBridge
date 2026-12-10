@@ -9,12 +9,12 @@ In the assessment scenario, customers send USD to recipients they have saved. Ea
 | Task | Scope | Status |
 | --- | --- | --- |
 | 01 – Database | PostgreSQL schema, sample data and reporting queries | **Complete** |
-| 02 – Fee calculation | Decimal-safe fee function with unit tests | Not yet implemented |
+| 02 – Fee calculation | `BigDecimal` fee calculator with unit tests | **Complete** |
 | 03 – REST API | `/health` and `/transfers` endpoints, endpoint tests | Not yet implemented |
 | 04 – Run it anywhere | Dockerfile, Docker Compose, environment-based configuration, GitHub Actions CI | Not yet implemented |
 | 05 – Presentation | Live demonstration and walkthrough | Not yet delivered |
 
-The Spring Boot application is currently a project skeleton. It contains a preliminary `GET /api/welcome` endpoint from an initial Spring Boot exercise, which is not an assessment deliverable. The application does not yet connect to PostgreSQL: no database driver or datasource is configured.
+The Spring Boot application currently contains the transfer fee calculator and a preliminary `GET /api/welcome` endpoint from an initial Spring Boot exercise, which is not an assessment deliverable. The application does not yet connect to PostgreSQL: no database driver or datasource is configured.
 
 ## Engineering Focus
 
@@ -54,10 +54,12 @@ paybridge/
 │   │   ├── java/com/paybridge/paybridge/
 │   │   │   ├── PaybridgeApplication.java
 │   │   │   ├── controller/WelcomeController.java
-│   │   │   └── dto/WelcomeResponse.java
+│   │   │   ├── dto/WelcomeResponse.java
+│   │   │   └── service/TransferFeeCalculator.java
 │   │   └── resources/application.properties
 │   └── test/java/com/paybridge/paybridge/
-│       └── PaybridgeApplicationTests.java
+│       ├── PaybridgeApplicationTests.java
+│       └── service/TransferFeeCalculatorTest.java
 ├── .mvn/wrapper/
 ├── mvnw / mvnw.cmd
 ├── pom.xml
@@ -104,7 +106,7 @@ Indexes:
 - `idx_transfers_status_created_at (status, created_at)` supports finding pending transfers by age (Query A).
 - `idx_transfers_customer_created_at (customer_id, created_at DESC)` supports listing a customer's transfers newest first.
 
-The database does not enforce the fee formula itself. It enforces only that the fee is non-negative and that the total equals the amount plus the fee. The formula will be implemented and tested in the application in Task 02.
+The database does not enforce the fee formula itself. It enforces only that the fee is non-negative and that the total equals the amount plus the fee. The formula is implemented in the application (see [Fee Calculation](#fee-calculation)).
 
 ### Sample Data
 
@@ -127,6 +129,28 @@ The rows are inserted with explicit IDs. The script then restarts each identity 
 | A | `PENDING` transfers created more than one hour ago, with customer and recipient names, oldest first |
 | B | Total amount and total fees per customer for the current calendar month, highest total first |
 | C | Customers who have never made a transfer |
+
+## Fee Calculation
+
+`TransferFeeCalculator` (`service` package) is a Spring `@Component` that calculates:
+
+```text
+fee = max(2.00, amount × 0.03)
+```
+
+- All monetary arithmetic uses `BigDecimal`; `double` and `float` are never used for money.
+- The 3% rate and the USD 2.00 minimum fee are constants created from decimal strings, so they are exact.
+- The result is always rounded to two decimal places with `RoundingMode.HALF_UP`.
+- A `null` amount is rejected with a `NullPointerException` ("amount must not be null").
+- The calculator does not validate the USD 10.00–1,000.00 range. That check belongs to transfer creation in Task 03.
+
+| Amount | Fee |
+| --- | --- |
+| 10.00 | 2.00 |
+| 50.00 | 2.00 |
+| 66.67 | 2.00 |
+| 100.00 | 3.00 |
+| 1000.00 | 30.00 |
 
 ## Getting Started
 
@@ -204,7 +228,12 @@ curl http://localhost:8080/api/welcome
 ./mvnw test
 ```
 
-The suite currently contains one test, `PaybridgeApplicationTests.contextLoads`, which checks that the Spring application context starts. Unit tests for the fee calculation and endpoint tests for the API are planned for Tasks 02 and 03.
+The tests need no database or external services. The suite currently contains:
+
+- `PaybridgeApplicationTests`: checks that the Spring application context starts.
+- `TransferFeeCalculatorTest`: the five assessment fee cases (value and two-decimal scale), a `HALF_UP` rounding case and null-input rejection.
+
+Endpoint tests for the API are planned for Task 03.
 
 ## Assumptions
 
@@ -212,6 +241,7 @@ These apply where the assessment brief does not specify the behaviour:
 
 - **Currency:** all monetary values are USD, so no currency column is stored.
 - **Amount limits:** the limits are inclusive, so USD 10.00 and USD 1,000.00 are both valid.
+- **Fee rounding:** the brief requires two decimal places but does not name a rounding mode. Fees are rounded `HALF_UP`, so 75.50 × 0.03 = 2.265 becomes 2.27.
 - **Query B statuses:** Query B includes transfers of every status, because the brief does not specify a status filter.
 - **Query B rows:** Query B lists only customers with at least one transfer in the current month. Customers with no transfers this month are omitted rather than shown with zero totals.
 - **Query C:** any transfer, whatever its status, counts as having sent a transfer. A customer whose only transfers failed or were cancelled is therefore not listed.
